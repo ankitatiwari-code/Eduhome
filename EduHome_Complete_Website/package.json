@@ -1,0 +1,12 @@
+{
+  "name": "eduhome-existing-profile-migration",
+  "private": true,
+  "version": "1.0.0",
+  "description": "One-time migration of existing EduHome accounts to safe public directory collections",
+  "scripts": {
+    "migrate:profiles": "node migrate-existing-profiles.cjs"
+  },
+  "dependencies": {
+    "firebase-admin": "^13.0.0"
+  }
+}

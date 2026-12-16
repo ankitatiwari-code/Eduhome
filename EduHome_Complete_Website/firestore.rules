@@ -1,0 +1,96 @@
+rules_version = '2';
+service cloud.firestore {
+ match /databases/{database}/documents {
+  function signedIn(){ return request.auth != null; }
+  function owns(uid){ return signedIn() && request.auth.uid == uid; }
+  function userExists(uid){ return exists(/databases/$(database)/documents/users/$(uid)); }
+  function userRole(uid){ return get(/databases/$(database)/documents/users/$(uid)).data.role; }
+  function roleIs(role){ return signedIn() && userExists(request.auth.uid) && userRole(request.auth.uid) == role; }
+
+  match /users/{uid} {
+   allow create: if owns(uid) && request.resource.data.uid == uid && request.resource.data.role in ['parent','tutor'];
+   allow read: if owns(uid);
+   allow update: if owns(uid) && request.resource.data.uid == resource.data.uid && request.resource.data.role == resource.data.role;
+   allow delete: if false;
+  }
+  match /parents/{uid} {
+   allow create, update: if owns(uid) && roleIs('parent') && request.resource.data.uid == uid;
+   allow read: if owns(uid);
+   allow delete: if false;
+  }
+  match /tutors/{uid} {
+   allow read: if owns(uid);
+   allow create, update: if owns(uid) && roleIs('tutor') && request.resource.data.uid == uid;
+   allow delete: if false;
+  }
+  match /publicTutors/{uid} {
+   allow read: if true;
+   allow create, update: if owns(uid) && roleIs('tutor') && request.resource.data.uid == uid
+    && request.resource.data.keys().hasOnly(['uid','role','name','city','area','qualification','specialization','experience','subjects','levels','modes','fee','feeType','bio','demoVideo','availableDays','availableFrom','availableTo','photoURL','profileStatus','createdAt','updatedAt']);
+   allow delete: if false;
+  }
+  match /publicParents/{uid} {
+   allow read: if roleIs('tutor') || owns(uid);
+   allow create, update: if owns(uid) && roleIs('parent') && request.resource.data.uid == uid
+    && request.resource.data.role == 'parent' && request.resource.data.isVisible is bool
+    && request.resource.data.keys().hasOnly(['uid','role','name','city','area','childClass','subjects','tuitionMode','requirements','preferredDays','preferredTime','isVisible','createdAt','updatedAt']);
+   allow delete: if owns(uid) && roleIs('parent');
+  }
+  match /reviews/{reviewId} {
+   allow read: if true;
+   allow create: if roleIs('parent') && request.resource.data.parentUid == request.auth.uid
+    && request.resource.data.tutorUid is string
+    && exists(/databases/$(database)/documents/publicTutors/$(request.resource.data.tutorUid))
+    && request.resource.data.conversationId is string
+    && exists(/databases/$(database)/documents/conversations/$(request.resource.data.conversationId))
+    && request.auth.uid in get(/databases/$(database)/documents/conversations/$(request.resource.data.conversationId)).data.participants
+    && request.resource.data.tutorUid in get(/databases/$(database)/documents/conversations/$(request.resource.data.conversationId)).data.participants
+    && request.resource.data.rating is int && request.resource.data.rating >= 1 && request.resource.data.rating <= 5
+    && request.resource.data.comment is string && request.resource.data.comment.size() <= 1000
+    && request.resource.data.keys().hasOnly(['parentUid','parentName','tutorUid','conversationId','rating','comment','createdAt']);
+   allow update, delete: if false;
+  }
+
+  function validConversation(data) {
+   return data.parentUid is string && data.tutorUid is string && data.parentUid != data.tutorUid
+    && data.participants is list && data.participants.size() == 2
+    && data.parentUid in data.participants && data.tutorUid in data.participants;
+  }
+  function parentStarts(data) {
+   return roleIs('parent') && request.auth.uid == data.parentUid
+    && exists(/databases/$(database)/documents/publicTutors/$(data.tutorUid))
+    && get(/databases/$(database)/documents/publicTutors/$(data.tutorUid)).data.role == 'tutor';
+  }
+  function tutorStarts(data) {
+   return roleIs('tutor') && request.auth.uid == data.tutorUid
+    && exists(/databases/$(database)/documents/publicParents/$(data.parentUid))
+    && get(/databases/$(database)/documents/publicParents/$(data.parentUid)).data.role == 'parent'
+    && get(/databases/$(database)/documents/publicParents/$(data.parentUid)).data.isVisible == true;
+  }
+  match /conversations/{conversationId} {
+   allow create: if signedIn() && validConversation(request.resource.data)
+    && (parentStarts(request.resource.data) || tutorStarts(request.resource.data))
+    && request.resource.data.keys().hasOnly(['parentUid','tutorUid','participants','participantNames','lastMessage','lastSenderUid','updatedAt','createdAt']);
+   allow read: if signedIn() && request.auth.uid in resource.data.participants;
+   allow update: if signedIn() && request.auth.uid in resource.data.participants
+    && request.resource.data.parentUid == resource.data.parentUid
+    && request.resource.data.tutorUid == resource.data.tutorUid
+    && request.resource.data.participants == resource.data.participants
+    && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['lastMessage','lastSenderUid','updatedAt'])
+    && request.resource.data.lastSenderUid == request.auth.uid;
+   allow delete: if false;
+   match /messages/{messageId} {
+    function member() {
+     return signedIn() && request.auth.uid in get(/databases/$(database)/documents/conversations/$(conversationId)).data.participants;
+    }
+    allow read: if member();
+    allow create: if member() && request.resource.data.senderUid == request.auth.uid
+     && request.resource.data.senderName is string && request.resource.data.text is string
+     && request.resource.data.text.size() > 0 && request.resource.data.text.size() <= 5000
+     && request.resource.data.keys().hasOnly(['senderUid','senderName','text','createdAt']);
+    allow update, delete: if false;
+   }
+  }
+  match /{document=**} { allow read, write: if false; }
+ }
+}
